@@ -38,12 +38,12 @@ export const TIERS = [
         id: 'make_kimchi',
         name: '김치 담그기',
         inputs: [
-          { resource: 'pickledCabbage', amount: new Decimal(1), buyCost: new Decimal(5) },
-          { resource: 'kimchiPaste', amount: new Decimal(1), buyCost: new Decimal(5) }
+          { resource: 'pickledCabbage', amount: new Decimal(1) },
+          { resource: 'kimchiPaste', amount: new Decimal(1) }
         ],
         output: { resource: 'kimchi', amount: new Decimal(1) },
         baseTime: 2000,
-        sellPrice: new Decimal(3)
+        sellPrice: new Decimal(15)
       }
     ]
   },
@@ -57,8 +57,8 @@ export const TIERS = [
         id: 'pickle_cabbage',
         name: '배추 절이기',
         inputs: [
-          { resource: 'cabbage', amount: new Decimal(1), buyCost: new Decimal(2) },
-          { resource: 'salt', amount: new Decimal(1), buyCost: new Decimal(1) }
+          { resource: 'cabbage', amount: new Decimal(1) },
+          { resource: 'salt', amount: new Decimal(1) }
         ],
         output: { resource: 'pickledCabbage', amount: new Decimal(1) },
         baseTime: 5000,
@@ -76,7 +76,7 @@ export const TIERS = [
         id: 'grow_cabbage',
         name: '배추 재배',
         inputs: [
-          { resource: 'seed', amount: new Decimal(1), buyCost: new Decimal(0.5) }
+          { resource: 'seed', amount: new Decimal(1) }
         ],
         output: { resource: 'cabbage', amount: new Decimal(1) },
         baseTime: 8000,

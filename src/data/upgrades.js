@@ -22,10 +22,26 @@ export const UPGRADE_TYPES = {
     costMultiplier: new Decimal(3),
     effect: (level) => 1 + level * 0.2
   },
-  auto: {
-    name: '자동화',
+  autoProduce: {
+    name: '자동 생산',
     icon: '🤖',
     baseCost: new Decimal(200),
+    costMultiplier: new Decimal(1),
+    maxLevel: 1,
+    effect: (level) => level >= 1
+  },
+  autoSell: {
+    name: '자동 판매',
+    icon: '💰',
+    baseCost: new Decimal(300),
+    costMultiplier: new Decimal(1),
+    maxLevel: 1,
+    effect: (level) => level >= 1
+  },
+  autoBuy: {
+    name: '자동 구매',
+    icon: '🛒',
+    baseCost: new Decimal(500),
     costMultiplier: new Decimal(1),
     maxLevel: 1,
     effect: (level) => level >= 1

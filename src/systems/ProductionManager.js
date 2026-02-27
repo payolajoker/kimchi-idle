@@ -6,7 +6,12 @@ export class ProductionManager {
   constructor(gameState, economyManager) {
     this.state = gameState;
     this.economy = economyManager;
+    this.market = null;
     this.producers = new Map();
+  }
+
+  setMarketManager(marketManager) {
+    this.market = marketManager;
   }
 
   init() {
@@ -15,8 +20,7 @@ export class ProductionManager {
         this.producers.set(producer.id, {
           ...producer,
           tierId: tier.id,
-          progress: 0,
-          manualTriggered: false
+          progress: 0
         });
       }
     }
@@ -42,20 +46,26 @@ export class ProductionManager {
     return producer.sellPrice.times(qualityMult);
   }
 
-  isAutoEnabled(producerId) {
-    const autoLevel = this.state.getUpgradeLevel(producerId, 'auto');
-    return UPGRADE_TYPES.auto.effect(autoLevel);
+  isAutoProduceEnabled(producerId) {
+    const level = this.state.getUpgradeLevel(producerId, 'autoProduce');
+    return UPGRADE_TYPES.autoProduce.effect(level);
+  }
+
+  isAutoSellEnabled(producerId) {
+    const level = this.state.getUpgradeLevel(producerId, 'autoSell');
+    return UPGRADE_TYPES.autoSell.effect(level);
+  }
+
+  isAutoBuyEnabled(producerId) {
+    const level = this.state.getUpgradeLevel(producerId, 'autoBuy');
+    return UPGRADE_TYPES.autoBuy.effect(level);
   }
 
   canProduce(producerId) {
     const producer = this.producers.get(producerId);
     if (!this.state.unlockedTiers.includes(producer.tierId)) return false;
     for (const input of producer.inputs) {
-      if (input.buyCost) {
-        if (!this.economy.canAfford(input.buyCost.times(input.amount))) return false;
-      } else {
-        if (this.state.getResource(input.resource).lt(input.amount)) return false;
-      }
+      if (this.state.getResource(input.resource).lt(input.amount)) return false;
     }
     return true;
   }
@@ -63,11 +73,7 @@ export class ProductionManager {
   consumeInputs(producerId) {
     const producer = this.producers.get(producerId);
     for (const input of producer.inputs) {
-      if (input.buyCost) {
-        this.economy.spend(input.buyCost.times(input.amount));
-      } else {
-        this.state.removeResource(input.resource, input.amount);
-      }
+      this.state.removeResource(input.resource, input.amount);
     }
   }
 
@@ -78,7 +84,7 @@ export class ProductionManager {
     this.state.addResource(producer.output.resource, amount);
 
     const sellPrice = this.getSellPrice(producerId);
-    if (sellPrice && this.isAutoEnabled(producerId)) {
+    if (sellPrice && this.isAutoSellEnabled(producerId)) {
       this.economy.earn(sellPrice.times(amount));
       this.state.stats.totalSold = this.state.stats.totalSold.plus(amount);
     }
@@ -88,13 +94,18 @@ export class ProductionManager {
     for (const [id, producer] of this.producers) {
       if (!this.state.unlockedTiers.includes(producer.tierId)) continue;
 
-      const isAuto = this.isAutoEnabled(id);
+      const isAuto = this.isAutoProduceEnabled(id);
       if (!isAuto) continue;
 
       const effectiveTime = this.getEffectiveTime(id);
       producer.progress += delta;
 
       while (producer.progress >= effectiveTime) {
+        // Auto-buy materials if enabled
+        if (this.isAutoBuyEnabled(id) && this.market) {
+          this.market.autoBuyForProducer(producer);
+        }
+
         if (!this.canProduce(id)) {
           producer.progress = Math.min(producer.progress, effectiveTime);
           break;

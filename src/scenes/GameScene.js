@@ -3,6 +3,7 @@ import Decimal from 'break_infinity.js';
 import { GameState } from '../systems/GameState.js';
 import { EconomyManager } from '../systems/EconomyManager.js';
 import { ProductionManager } from '../systems/ProductionManager.js';
+import { MarketManager } from '../systems/MarketManager.js';
 import { UnlockManager } from '../systems/UnlockManager.js';
 import { SaveManager } from '../systems/SaveManager.js';
 import { TIERS, RESOURCES } from '../data/recipes.js';
@@ -29,7 +30,10 @@ const C = {
   fame: '#ff9800',
   lockedText: '#666666',
   panelBg: 0x16213e,
-  overlay: 0x000000
+  overlay: 0x000000,
+  warning: '#ff6b6b',
+  market: 0x1b4332,
+  marketHover: 0x2d6a4f
 };
 
 const W = 540;
@@ -47,36 +51,31 @@ export class GameScene extends Scene {
   }
 
   create() {
-    // Init systems
     this.gameState = new GameState();
     this.economy = new EconomyManager(this.gameState);
     this.production = new ProductionManager(this.gameState, this.economy);
+    this.marketManager = new MarketManager(this.gameState, this.economy);
+    this.production.setMarketManager(this.marketManager);
     this.unlocks = new UnlockManager(this.gameState, this.economy);
     this.saveManager = new SaveManager(this.gameState);
     this.production.init();
 
-    // Load save
     const offlineMs = this.saveManager.load();
     if (offlineMs !== null && offlineMs > 60000) {
       this.production.calculateOfflineProgress(offlineMs);
     }
 
-    // Auto-save every 30s
     this.time.addEvent({
       delay: 30000,
       callback: () => this.saveManager.save(),
       loop: true
     });
 
-    // Notification queue
-    this.notifications = [];
-
     this.createHeader();
     this.linesContainer = this.add.container(0, 0);
     this.createProductionLines();
     this.createFooter();
 
-    // Overlay for panels
     this.panelOverlay = this.add.rectangle(W / 2, H / 2, W, H, C.overlay, 0)
       .setInteractive()
       .setDepth(10)
@@ -128,41 +127,48 @@ export class GameScene extends Scene {
     el.producerId = producer.id;
     el.isUnlocked = true;
 
-    // BG
     const bg = this.add.rectangle(W / 2, y + LINE_H / 2, LINE_W, LINE_H - 8, C.lineBg, 0.85);
     bg.setStrokeStyle(1, C.lineStroke);
     this.linesContainer.add(bg);
 
     // Tier icon + name
-    const label = this.add.text(24, y + 10, `${tier.icon} ${tier.name}`, {
+    const label = this.add.text(24, y + 8, `${tier.icon} ${tier.name}`, {
       fontSize: '18px', color: C.text, fontFamily: 'sans-serif', fontStyle: 'bold'
     });
     this.linesContainer.add(label);
 
-    // Info text (updated each frame)
-    el.infoText = this.add.text(24, y + 38, '', {
+    // Output info text
+    el.infoText = this.add.text(24, y + 32, '', {
       fontSize: '13px', color: C.textDim, fontFamily: 'sans-serif'
     });
     this.linesContainer.add(el.infoText);
 
+    // Inventory / inputs text (for producers with inputs)
+    el.inventoryText = this.add.text(24, y + 50, '', {
+      fontSize: '12px', color: C.textDim, fontFamily: 'sans-serif'
+    });
+    this.linesContainer.add(el.inventoryText);
+
     // Progress bar
-    const pbBg = this.add.rectangle(W / 2, y + LINE_H - 20, LINE_W - 120, 12, C.progressBg);
+    const pbY = y + LINE_H - 18;
+    const pbW = LINE_W - 120;
+    const pbBg = this.add.rectangle(W / 2, pbY, pbW, 10, C.progressBg);
     this.linesContainer.add(pbBg);
     el.progressBar = this.add.rectangle(
-      W / 2 - (LINE_W - 120) / 2, y + LINE_H - 20, 0, 10, C.progressFill
+      W / 2 - pbW / 2, pbY, 0, 8, C.progressFill
     ).setOrigin(0, 0.5);
     this.linesContainer.add(el.progressBar);
 
-    // Click/Sell button
+    // Action button
     const btnX = W - 50;
-    const btnY = y + 35;
+    const btnY = y + 38;
     const btn = this.add.rectangle(btnX, btnY, 70, 50, C.button)
       .setInteractive({ useHandCursor: true });
     btn.on('pointerover', () => btn.setFillStyle(C.buttonHover));
     btn.on('pointerout', () => btn.setFillStyle(C.button));
     btn.on('pointerdown', () => {
       const clicked = this.production.manualClick(producer.id);
-      if (clicked && producer.sellPrice && !this.production.isAutoEnabled(producer.id)) {
+      if (clicked && producer.sellPrice && !this.production.isAutoSellEnabled(producer.id)) {
         this.production.sellResource(producer.id);
       }
     });
@@ -195,7 +201,6 @@ export class GameScene extends Scene {
       }).setOrigin(0.5);
     this.linesContainer.add(el.lockText);
 
-    // Unlock button
     el.unlockBtn = this.add.rectangle(W / 2, y + LINE_H / 2 + 18, 110, 28, C.accent, 0)
       .setInteractive({ useHandCursor: true });
     el.unlockBtn.on('pointerdown', () => {
@@ -203,6 +208,9 @@ export class GameScene extends Scene {
         this.unlocks.unlockNextTier();
         this.createProductionLines();
         this.showNotification(`${tier.icon} ${tier.name} 해금!`);
+        if (this.marketManager.isMarketOpen()) {
+          this.showNotification('🏪 재료 시장이 열렸습니다!');
+        }
       }
     });
     this.linesContainer.add(el.unlockBtn);
@@ -220,24 +228,113 @@ export class GameScene extends Scene {
     this.add.rectangle(W / 2, fy + FOOTER_H / 2, W, FOOTER_H, C.headerBg).setDepth(1);
 
     const buttons = [
-      { label: '⚡ 업그레이드', x: 100, action: () => this.openUpgradePanel() },
-      { label: '🏆 마일스톤', x: 270, action: () => this.openMilestonePanel() },
-      { label: '⚙️ 설정', x: 440, action: () => this.openSettingsPanel() }
+      { label: '🏪 시장', x: 70, action: () => this.openMarketPanel() },
+      { label: '⚡ 업그레이드', x: 205, action: () => this.openUpgradePanel() },
+      { label: '🏆 달성', x: 340, action: () => this.openMilestonePanel() },
+      { label: '⚙ 설정', x: 475, action: () => this.openSettingsPanel() }
     ];
 
+    this.footerButtons = [];
     for (const b of buttons) {
-      const rect = this.add.rectangle(b.x, fy + FOOTER_H / 2, 150, 38, C.button)
+      const rect = this.add.rectangle(b.x, fy + FOOTER_H / 2, 120, 38, C.button)
         .setInteractive({ useHandCursor: true }).setDepth(1);
       rect.on('pointerover', () => rect.setFillStyle(C.buttonHover));
       rect.on('pointerout', () => rect.setFillStyle(C.button));
       rect.on('pointerdown', () => b.action());
-      this.add.text(b.x, fy + FOOTER_H / 2, b.label, {
-        fontSize: '14px', color: C.text, fontFamily: 'sans-serif'
+      const text = this.add.text(b.x, fy + FOOTER_H / 2, b.label, {
+        fontSize: '13px', color: C.text, fontFamily: 'sans-serif'
       }).setOrigin(0.5).setDepth(1);
+      this.footerButtons.push({ rect, text, label: b.label });
     }
   }
 
   // ── PANELS ──
+
+  openMarketPanel() {
+    this.closePanel();
+    this.activePanel = 'market';
+    this.panelOverlay.setVisible(true).setAlpha(0.6);
+    this.panelContainer.removeAll(true).setVisible(true);
+
+    const pw = W - 60, py = 80;
+    this.panelContainer.add(
+      this.add.rectangle(W / 2, H / 2, pw, H - 160, C.panelBg).setStrokeStyle(2, C.market)
+    );
+    this.panelContainer.add(
+      this.add.text(W / 2, py, '🏪 재료 시장', {
+        fontSize: '22px', color: C.text, fontFamily: 'sans-serif', fontStyle: 'bold'
+      }).setOrigin(0.5)
+    );
+
+    const items = this.marketManager.getAvailableItems();
+
+    if (items.length === 0) {
+      this.panelContainer.add(
+        this.add.text(W / 2, py + 80, 'Tier 2를 해금하면\n재료 시장이 열립니다', {
+          fontSize: '16px', color: C.textDim, fontFamily: 'sans-serif', align: 'center'
+        }).setOrigin(0.5)
+      );
+      return;
+    }
+
+    let y = py + 44;
+    for (const item of items) {
+      const stock = this.gameState.getResource(item.id);
+
+      // Item header: icon name price stock
+      this.panelContainer.add(
+        this.add.text(50, y, `${item.icon} ${item.name}`, {
+          fontSize: '16px', color: C.text, fontFamily: 'sans-serif', fontStyle: 'bold'
+        })
+      );
+      this.panelContainer.add(
+        this.add.text(pw - 20, y, `재고: ${this.fmt(stock)}`, {
+          fontSize: '13px', color: C.gold, fontFamily: 'sans-serif'
+        }).setOrigin(1, 0)
+      );
+      this.panelContainer.add(
+        this.add.text(50, y + 22, `₩${this.fmt(item.price)}/개`, {
+          fontSize: '13px', color: C.textDim, fontFamily: 'sans-serif'
+        })
+      );
+
+      // Buy buttons: 1, 10, 100
+      const amounts = [1, 10, 100];
+      const btnY = y + 22;
+      let btnX = 200;
+      for (const amt of amounts) {
+        const totalCost = item.price.times(amt);
+        const canBuy = this.economy.canAfford(totalCost);
+
+        const buyBtn = this.add.rectangle(btnX, btnY + 6, 65, 24,
+          canBuy ? C.buttonBuy : 0x444444
+        ).setInteractive({ useHandCursor: true });
+
+        if (canBuy) {
+          buyBtn.on('pointerover', () => buyBtn.setFillStyle(C.buttonBuyHover));
+          buyBtn.on('pointerout', () => buyBtn.setFillStyle(C.buttonBuy));
+        }
+
+        const itemId = item.id;
+        buyBtn.on('pointerdown', () => {
+          if (this.marketManager.buy(itemId, amt)) {
+            this.openMarketPanel(); // refresh
+          }
+        });
+        this.panelContainer.add(buyBtn);
+
+        this.panelContainer.add(
+          this.add.text(btnX, btnY + 6, `${amt}개`, {
+            fontSize: '11px', color: C.text, fontFamily: 'sans-serif'
+          }).setOrigin(0.5)
+        );
+
+        btnX += 75;
+      }
+
+      y += 60;
+    }
+  }
 
   openUpgradePanel() {
     this.closePanel();
@@ -267,7 +364,18 @@ export class GameScene extends Scene {
       );
       y += 28;
 
-      for (const [type, def] of Object.entries(UPGRADE_TYPES)) {
+      // Filter upgrades relevant to this producer
+      const upgradeEntries = Object.entries(UPGRADE_TYPES).filter(([type]) => {
+        // autoSell only for producers with sellPrice
+        if (type === 'autoSell' && !producer.sellPrice) return false;
+        // autoBuy only for producers with inputs
+        if (type === 'autoBuy' && producer.inputs.length === 0) return false;
+        // quality only for producers with sellPrice
+        if (type === 'quality' && !producer.sellPrice) return false;
+        return true;
+      });
+
+      for (const [type, def] of upgradeEntries) {
         const level = this.gameState.getUpgradeLevel(producer.id, type);
         const maxed = def.maxLevel && level >= def.maxLevel;
         const cost = maxed ? null : getUpgradeCost(type, level);
@@ -374,6 +482,7 @@ export class GameScene extends Scene {
           try {
             this.saveManager.importSave(data);
             this.production.init();
+            this.production.setMarketManager(this.marketManager);
             this.createProductionLines();
             this.closePanel();
             this.showNotification('불러오기 완료!');
@@ -388,6 +497,8 @@ export class GameScene extends Scene {
           this.gameState = new GameState();
           this.economy = new EconomyManager(this.gameState);
           this.production = new ProductionManager(this.gameState, this.economy);
+          this.marketManager = new MarketManager(this.gameState, this.economy);
+          this.production.setMarketManager(this.marketManager);
           this.unlocks = new UnlockManager(this.gameState, this.economy);
           this.saveManager = new SaveManager(this.gameState);
           this.production.init();
@@ -462,15 +573,40 @@ export class GameScene extends Scene {
         const perSec = (1000 / effectiveTime).toFixed(1);
         const resource = this.gameState.getResource(prod.output.resource);
         const sellPrice = this.production.getSellPrice(el.producerId);
-        const auto = this.production.isAutoEnabled(el.producerId) ? ' [자동]' : '';
         const resName = RESOURCES[prod.output.resource]?.name || prod.output.resource;
 
+        // Auto status
+        const flags = [];
+        if (this.production.isAutoProduceEnabled(el.producerId)) flags.push('생산');
+        if (this.production.isAutoSellEnabled(el.producerId)) flags.push('판매');
+        if (this.production.isAutoBuyEnabled(el.producerId)) flags.push('구매');
+        const autoStr = flags.length > 0 ? ` [자동:${flags.join('+')}]` : '';
+
         let info = `${resName}: ${this.fmt(resource)} | ${perSec}/s`;
-        if (sellPrice) info += ` | ₩${this.fmt(sellPrice)}/개${auto}`;
+        if (sellPrice) info += ` | ₩${this.fmt(sellPrice)}/개`;
+        info += autoStr;
         el.infoText.setText(info);
 
+        // Inventory display for producers with inputs
+        if (prod.inputs.length > 0) {
+          const parts = [];
+          let shortage = false;
+          for (const input of prod.inputs) {
+            const stock = this.gameState.getResource(input.resource);
+            const name = RESOURCES[input.resource]?.icon || input.resource;
+            parts.push(`${name}${this.fmt(stock)}`);
+            if (stock.lt(input.amount)) shortage = true;
+          }
+          let invText = parts.join('  ');
+          if (shortage) invText += '  ⚠재료부족';
+          el.inventoryText.setText(invText);
+          el.inventoryText.setColor(shortage ? C.warning : C.textDim);
+        } else {
+          el.inventoryText.setText('');
+        }
+
         // Progress bar
-        if (this.production.isAutoEnabled(el.producerId)) {
+        if (this.production.isAutoProduceEnabled(el.producerId)) {
           const progress = Math.min(prod.progress / effectiveTime, 1);
           el.progressBar.width = (LINE_W - 120) * progress;
         } else {
